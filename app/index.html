@@ -731,6 +731,7 @@ const FILTERS = [
   {id:'obj3d',   name:'Objeto 3D',        sw:'radial-gradient(circle at 35% 30%,#fff 0 8%,#ffb3d1 14%,#ff3fa4 45%,#7a1450 75%,#2a2333 76%)'},
   {id:'stop',    name:'Stop motion',      sw:'linear-gradient(90deg,#2a2333 0 12%,#ffb3d1 12% 30%,#2a2333 30% 36%,#ff7eb6 36% 64%,#2a2333 64% 70%,#ff3fa4 70% 88%,#2a2333 88%)'},
   {id:'cg',      name:'Congelado',        glyph:'❄', sw:'linear-gradient(90deg,#bfe6ff 0 50%,#ff7eb6 50%)'},
+  {id:'slit',    name:'Slit-scan',        sw:'linear-gradient(90deg,#2a2333 0 8%,#ff3fa4 8% 14%,#3fd2ff 14% 22%,#ffd23f 22% 30%,#ff7eb6 30% 46%,#7a1450 46% 58%,#3fd2ff 58% 70%,#ffb3d1 70% 86%,#2a2333 86%)'},
   {id:'hockney', name:'Collage',          sw:'conic-gradient(from 20deg,#efebe3 0 25%,#8a8173 0 40%,#d9d2c4 0 62%,#4c5560 0 78%,#efebe3 0)'},
 ];
 // Fase de prueba (solo la app del celular): window.FLAMI_SOLO lista los efectos que se muestran.
@@ -750,6 +751,7 @@ const PARAMS = {
   dm:      [{k:'back',label:'Mezclar con (tiempo atrás)',min:0,max:10,v:4},{k:'mult',label:'Intensidad',min:1,max:10,v:7},{k:'drag',label:'Repetir movimiento',min:0,max:10,v:4},{k:'resid',label:'Se cuela lo nuevo',min:0,max:10,v:5},{k:'blk',label:'Tamaño de bloque',min:1,max:6,v:1},{k:'auto',label:'Limpiar solo (seg.)',min:0,max:10,v:4},{k:'leak',label:'Recuperar imagen',min:0,max:10,v:9},{k:'smooth',label:'Derretido suave',toggle:true,v:1}],
   obj3d:   [{k:'spin',label:'Girar solo',toggle:true,v:1},{k:'shadow',label:'Sombra',toggle:true,v:1},{k:'light',label:'Luz de la cámara',toggle:true,v:1},{k:'clear',label:'Borrar todos',button:true,act:() => o3Delete(true)}],
   stop:    [{k:'ghost',label:'Fantasma del cuadro anterior',min:0,max:10,v:4},{k:'auto',label:'Foto sola cada (seg., 0 = no)',min:0,max:10,v:0},{k:'undo',label:'Borrar el último cuadro',button:true,act:() => smUndo()},{k:'edit',label:'🎞️ Ver y guardar',button:true,act:() => smOpen()}],
+  slit:    [{k:'speed',label:'Ancho de rendija (px por cuadro)',min:1,max:20,v:3},{k:'pos',label:'Dónde corta (izq. → der.)',min:0,max:10,v:5},{k:'vert',label:'Barrer de arriba a abajo',toggle:true,v:0},{k:'slide',label:'Deslizar (tipo foto-finish)',toggle:true,v:0},{k:'guide',label:'Línea guía',toggle:true,v:1},{k:'live',label:'Cámara de fondo',toggle:true,v:0},{k:'clear',label:'Empezar de nuevo',button:true,act:() => slClear()}],
   cg:      [{k:'count',label:'Cuenta regresiva (seg.)',min:0,max:10,v:3},{k:'feather',label:'Borde suave',min:0,max:10,v:4},{k:'brush',label:'Tamaño del pincel',min:1,max:10,v:5},{k:'inv',label:'Al revés (lo de atrás queda congelado)',toggle:true,v:0},{k:'auto',label:'Congelar a la persona sola',toggle:true,v:1}],
   normal:  []
 };
@@ -959,6 +961,7 @@ function refreshStatus(){
     if(!CG.tool) return status('Graba con el botón de video 🎥 · toca ✏️ Editar para cambiar lo congelado');
     return status(CG.tool === 'touch' ? 'Toca a una persona u objeto para congelarlo (lo rosado queda como foto)' : CG.tool === 'paint' ? 'Pinta lo que quieres dejar congelado' : 'Borra con el dedo: esa parte vuelve a ser video');
   }
+  if(filter === 'slit') return status('Muévete frente a la cámara: la rendija del centro se va pintando de a poco');
   if(filter === 'light') return status('Apunta el flash del celular a la cámara y dibuja');
   if((filter === 'dm' || filter === 'dm2')) return status(dmActive() ? '' : 'Mantén apretado MEZCLAR y muévete (un toque lo deja pegado)');
   if(filter === 'offset' && !P.offset.bg){
@@ -1673,6 +1676,43 @@ function datamosh(t){
   vctx.drawImage(dmBuf, 0, 0, W, H);
 }
 
+/* ---------- Slit-scan: una rendija de la cámara se va pegando cuadro a cuadro sobre un lienzo negro ---------- */
+const SL = {c:null, w:0, h:0, col:0, cap:-1, vert:-1};
+function slClear(){ SL.c = null; SL.col = 0; SL.cap = -1; }
+function slitScan(t){
+  const p = P.slit, v = p.vert ? 1 : 0;
+  if(!SL.c || SL.w !== W || SL.h !== H || SL.vert !== v){
+    SL.c = mk(W, H); SL.w = W; SL.h = H; SL.vert = v; SL.col = 0; SL.cap = -1;
+    const x = SL.c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, W, H);
+  }
+  const x = SL.c.getContext('2d'), src = ago(0), len = v ? H : W, n = Math.max(1, Math.round(p.speed));
+  const at = clamp(Math.round(len*p.pos/10 - n/2), 0, len - n);   // dónde está la rendija en la cámara
+  if(SL.cap !== lastCap){ // solo con un cuadro nuevo de la cámara
+    SL.cap = lastCap;
+    if(p.slide){
+      // foto-finish: lo viejo se corre y la rendija nueva entra siempre por el borde
+      if(v){ x.drawImage(SL.c, 0, n, W, H - n, 0, 0, W, H - n); x.drawImage(src, 0, at, W, n, 0, H - n, W, n); }
+      else { x.drawImage(SL.c, n, 0, W - n, H, 0, 0, W - n, H); x.drawImage(src, at, 0, n, H, W - n, 0, n, H); }
+      SL.col = len - n;
+    }else{
+      if(SL.col + n > len) SL.col = 0;   // llega al borde y vuelve a empezar
+      if(v) x.drawImage(src, 0, at, W, n, 0, SL.col, W, n); else x.drawImage(src, at, 0, n, H, SL.col, 0, n, H);
+      SL.col += n; if(SL.col >= len) SL.col = 0;
+    }
+  }
+  if(p.live){ vctx.drawImage(src, 0, 0); vctx.globalAlpha = .82; vctx.drawImage(SL.c, 0, 0); vctx.globalAlpha = 1; }
+  else vctx.drawImage(SL.c, 0, 0);
+  if(p.guide && !SL.noOv && !(typeof recorder !== 'undefined' && recorder && recorder.state === 'recording')){
+    vctx.save(); const lw = Math.max(2, W*0.003);
+    vctx.strokeStyle = 'rgba(255,255,255,.55)'; vctx.lineWidth = 1; vctx.setLineDash([6, 6]);
+    vctx.beginPath(); if(v){ vctx.moveTo(0, at + n/2); vctx.lineTo(W, at + n/2); } else { vctx.moveTo(at + n/2, 0); vctx.lineTo(at + n/2, H); } vctx.stroke();
+    vctx.setLineDash([]); vctx.strokeStyle = '#ff3fa4'; vctx.lineWidth = lw;
+    const c = p.slide ? len - lw/2 : SL.col + lw/2;
+    vctx.beginPath(); if(v){ vctx.moveTo(0, c); vctx.lineTo(W, c); } else { vctx.moveTo(c, 0); vctx.lineTo(c, H); } vctx.stroke();
+    vctx.restore();
+  }
+}
+
 let vfNew = true;
 if(hasVFC){ const onVF = () => { vfNew = true; video.requestVideoFrameCallback(onVF); }; video.requestVideoFrameCallback(onVF); }
 function loop(t){
@@ -1698,6 +1738,7 @@ function loop(t){
     case 'obj3d': obj3d(t); break;
     case 'stop': smLive(t); break;
     case 'cg': cgLive(t); break;
+    case 'slit': slitScan(t); break;
     default: vctx.drawImage(ago(0), 0, 0);
   }
 }
@@ -2702,6 +2743,7 @@ function setFilter(id, announce = true){
   if(id === 'echo'){ ghosts = []; lastGhost = -1e9; }
   if(id === 'light') lpClear();
   if(id === 'cas') casDrawn = -1;
+  if(id === 'slit') slClear();
   dmOn = false; dmHeld = false; dmWas = false;
   if(id === 'dm') for(const q of PARAMS.dm) if(!q.button) P.dm[q.k] = q.v;   // al entrar, siempre parte con la configuración principal
   if(id === 'cg' && P.cg.auto) ensureSegmenter();
@@ -2842,7 +2884,8 @@ function snap(){
   if(filter === 'stop') return smAdd();
   if(filter === 'hockney' && !P.hockney.auto) return hkAdd();
   if(filter === 'cg' && !CG.photo) return cgStart();
-  if(filter === 'cg'){ CG.noOv = true; cgLive(performance.now()); CG.noOv = false; }   // la foto sale sin lo rosado
+  if(filter === 'cg'){ CG.noOv = true; cgLive(performance.now()); CG.noOv = false; }
+  if(filter === 'slit'){ SL.noOv = true; SL.cap = lastCap; slitScan(performance.now()); SL.noOv = false; }   // la foto sale sin la línea guía   // la foto sale sin lo rosado
   const fl = $('#flash'); fl.classList.add('on'); requestAnimationFrame(() => requestAnimationFrame(() => fl.classList.remove('on')));
   const name = FILTERS.find(f => f.id === filter).name.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, '-');
   const d = new Date(), pad = n => String(n).padStart(2, '0');
